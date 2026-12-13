@@ -21,6 +21,9 @@ Usage (from the project root; run som_preprocessing first):
     NYCFF_INTERMEDIATE=v2 python -m preprocessing.som_preprocessing_evolution \
         theta_e [--n-hours 48]
 Output suffix: _ffe_evsom.nc for 24 h (published name), _ffe_evsom{N}h.nc else.
+Variables: Z500, theta_e, and (moisture-variable sensitivity) tcwv, ivt, q850.
+Alternative window-end hours (first-event sensitivity): --times-file CSV --tag T
+-> ..._ffe_evsom{N}h_T.nc.
 """
 
 import argparse
@@ -80,6 +83,51 @@ CONFIGS = {
         "var_name": "theta_e",
         "output_prefix": "era5_thetae",
     },
+    # Moisture-variable sensitivity (R1 m5)
+    "tcwv": {
+        "file_path": f"{ERA5_SLICED_DIR}/era5_tcwv_NWHem_*.nc",
+        "load_func": "mfdataset",
+        "load_kwargs": {
+            "combine": "by_coords",
+            "decode_times": True,
+            "chunks": {"valid_time": 8760},
+        },
+        "time_dim": "valid_time",
+        "lat_dim": "latitude",
+        "lon_dim": "longitude",
+        "var_name": "tcwv",
+        "output_prefix": "era5_tcwv",
+    },
+    "ivt": {
+        "file_path": f"{ERA5_SLICED_DIR}/era5_viwv_NWHem_*.nc",
+        "load_func": "mfdataset",
+        "load_kwargs": {
+            "combine": "by_coords",
+            "decode_times": True,
+            "chunks": {"valid_time": 8760},
+        },
+        "time_dim": "valid_time",
+        "lat_dim": "latitude",
+        "lon_dim": "longitude",
+        "var_name": None,
+        "compute_magnitude": {"components": ["viwve", "viwvn"], "name": "ivt"},
+        "output_prefix": "era5_ivt",
+    },
+    "q850": {
+        "file_path": "/mnt/drive2/ERA5/NC_files/q850_sliced/era5_q850_NWHem_*.nc",
+        "load_func": "mfdataset",
+        "load_kwargs": {
+            "combine": "by_coords",
+            "decode_times": True,
+            "chunks": {"valid_time": 8760},
+        },
+        "time_dim": "valid_time",
+        "lat_dim": "latitude",
+        "lon_dim": "longitude",
+        "var_name": "q",
+        "squeeze_dims": ["pressure_level"],
+        "output_prefix": "era5_q850",
+    },
 }
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
@@ -98,7 +146,20 @@ parser.add_argument(
     default="monthday",
     help="Calendar grouping (must match som_preprocessing; default monthday).",
 )
+parser.add_argument(
+    "--times-file",
+    default=None,
+    help="CSV with a 'time' column (UTC) of window-end hours to use instead of "
+    "the SOM event hours (e.g. the last or mid-episode event; R1 m4).",
+)
+parser.add_argument(
+    "--tag",
+    default=None,
+    help="Output-name tag for --times-file runs: ..._ffe_evsom48h_<tag>.nc",
+)
 args = parser.parse_args()
+if (args.times_file is None) != (args.tag is None):
+    parser.error("--times-file and --tag go together")
 check_intermediate_writable(OUT_DIR)
 
 cfg = CONFIGS[args.variable]
@@ -116,7 +177,10 @@ if cfg["load_func"] == "dataarray":
     data = xr.open_dataarray(cfg["file_path"], **cfg["load_kwargs"])
 else:
     data = xr.open_mfdataset(cfg["file_path"], **cfg["load_kwargs"])
-    if cfg["var_name"] is not None:
+    if cfg.get("compute_magnitude"):
+        mag = cfg["compute_magnitude"]
+        data = np.sqrt(sum(data[c] ** 2 for c in mag["components"])).rename(mag["name"])
+    elif cfg["var_name"] is not None:
         data = data[cfg["var_name"]]
     if "squeeze_dims" in cfg:
         data = data.squeeze(cfg["squeeze_dims"])
@@ -126,8 +190,12 @@ print(f"  Data shape: {dict(data.sizes)}")
 # ── Flash flood event times ────────────────────────────────────────────────────
 
 # SED onsets -> UTC (CZ_TIMEZONE), first episode per UTC day; see timeutils.
-times_utc = ff_event_hours_utc()
-print(f"Flash flood events: {len(times_utc)} total")
+if args.times_file:
+    times_utc = pd.DatetimeIndex(pd.read_csv(args.times_file)["time"])
+    print(f"Window-end hours from {args.times_file}: {len(times_utc)}")
+else:
+    times_utc = ff_event_hours_utc()
+    print(f"Flash flood events: {len(times_utc)} total")
 
 # ── Calendar climatology (rolling-smoothed std) ───────────────────────────────
 
@@ -137,8 +205,15 @@ clim_mean_path = f"{OUT_DIR}/{prefix}_clim_mean_{mode}.nc"
 clim_std_path = f"{OUT_DIR}/{prefix}_clim_std_smooth_{mode}.nc"
 if os.path.exists(clim_mean_path) and os.path.exists(clim_std_path):
     print(f"Using saved {mode} climatology from som_preprocessing.py")
-    mean_clim = xr.load_dataarray(clim_mean_path)
-    std_clim_smooth = xr.load_dataarray(clim_std_path)
+
+    def _clim(path):
+        # IVT climatologies are Datasets (viwve, viwvn, ivt); take the variable.
+        ds = xr.load_dataset(path)
+        name = data.name if data.name in ds else list(ds.data_vars)[0]
+        return ds[name]
+
+    mean_clim = _clim(clim_mean_path)
+    std_clim_smooth = _clim(clim_std_path)
 else:
     print(f"Computing {mode} climatology...")
     with ProgressBar():
@@ -225,6 +300,8 @@ da_norm_w = make_da(norm_w_arr, valid_event_times, hour_offsets, lat_coords, lon
 os.makedirs(OUT_DIR, exist_ok=True)
 
 suffix = evsom_suffix(n_hours)
+if args.tag:
+    suffix = suffix.replace(".nc", f"_{args.tag}.nc")
 
 out_raw = f"{OUT_DIR}/{prefix}{suffix}"
 out_norm = f"{OUT_DIR}/{prefix}_norm{suffix}"

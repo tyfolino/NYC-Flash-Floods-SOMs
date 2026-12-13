@@ -152,8 +152,9 @@ def extract(name, box, workers):
 def standardize(time, data):
     """Per-grid-point standardized anomalies keyed by month-day.
 
-    Mean per month-day; sigma per month-day smoothed with a 14-day centred
-    running mean (min 7), as in som_preprocessing.py but leap-year safe.
+    Mean and sigma per month-day, each smoothed with a 14-day centred running
+    mean (min 7, not circular), as in preprocessing.climatology (Eq. 1,
+    "monthday" mode) used for the SOM inputs.
     """
     t = pd.DatetimeIndex(time)
     key = t.month * 100 + t.day
@@ -167,7 +168,10 @@ def standardize(time, data):
     mean = s1 / n[:, None]
     std = np.sqrt(np.maximum(s2 / n[:, None] - mean**2, 0.0))
     std_s = pd.DataFrame(std).rolling(14, center=True, min_periods=7).mean().to_numpy()
-    anom = (flat - mean[inv]) / std_s[inv]
+    mean_s = (
+        pd.DataFrame(mean).rolling(14, center=True, min_periods=7).mean().to_numpy()
+    )
+    anom = (flat - mean_s[inv]) / std_s[inv]
     return anom.reshape(data.shape).astype(np.float32)
 
 

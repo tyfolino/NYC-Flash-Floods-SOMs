@@ -72,17 +72,46 @@ _X_CACHE: dict = {}
 # ── Data ──────────────────────────────────────────────────────────────────────
 
 
-def load_X(kind, inter="v1", hours=24):
+# Moisture variables for the variable-sensitivity runs (R1 m5):
+# name -> (intermediate file prefix, variable name in the file)
+MOIST = {
+    "thetae": ("era5_thetae", CFG["var_name"]),
+    "IVT": ("era5_ivt", "ivt"),
+    "tcwv": ("era5_tcwv", "tcwv"),
+    "q850": ("era5_q850", "q"),
+}
+
+
+def load_X(kind, inter="v1", hours=24, moist="thetae", events="first"):
     """Training matrix for a SOM kind, exactly as the training scripts build it.
 
     inter: "v1" (published intermediates) or "v2" (month-day, smoothed-mean
     climatology). hours: evSOM window length (24 = the published files).
+    moist: moisture variable paired with Z500 (see MOIST; thetae = published).
+    events: "first" (published) or the tag of alternative event hours
+    ("last", "mid"; first-event sensitivity, R1 m4). The static-SOM input is
+    then the T0 slice of the 48-h window files built for those hours.
     """
-    if (kind, inter, hours) in _X_CACHE:
-        return _X_CACHE[(kind, inter, hours)]
+    key = (kind, inter, hours, moist, events)
+    if key in _X_CACHE:
+        return _X_CACHE[key]
     P = INTER[inter]
+    pfx, vname = MOIST[moist]
+    if events != "first":
+        if kind == "alldays":
+            raise ValueError("events only applies to the static SOM and evSOM")
+        tag = f"_{events}"
+        h = 48 if kind == "static" else hours
+        m = load_moist_var(f"{P}{pfx}_norm_weighted_ffe_evsom{h}h{tag}.nc", vname)
+        z = xr.load_dataarray(f"{P}era5_Z500_norm_weighted_ffe_evsom{h}h{tag}.nc")
+        if kind == "static":
+            m, z = m.isel(hour_offset=-1), z.isel(hour_offset=-1)
+        n = z.sizes["event_time"]
+        X = np.concatenate((z.values.reshape(n, -1), m.values.reshape(n, -1)), axis=1)
+        _X_CACHE[key] = X
+        return X
     if kind == "static":
-        m = load_moist_var(f"{P}era5_thetae_norm_weighted_ffe.nc", CFG["var_name"])
+        m = load_moist_var(f"{P}{pfx}_norm_weighted_ffe.nc", vname)
         z = xr.load_dataarray(f"{P}era5_Z500_norm_weighted_ffe.nc")
         X = np.concatenate(
             (
@@ -93,14 +122,12 @@ def load_X(kind, inter="v1", hours=24):
         )
     elif kind == "evsom":
         suf = "" if hours == 24 else f"{hours}h"
-        m = load_moist_var(
-            f"{P}era5_thetae_norm_weighted_ffe_evsom{suf}.nc", CFG["var_name"]
-        )
+        m = load_moist_var(f"{P}{pfx}_norm_weighted_ffe_evsom{suf}.nc", vname)
         z = xr.load_dataarray(f"{P}era5_Z500_norm_weighted_ffe_evsom{suf}.nc")
         n = z.sizes["event_time"]
         X = np.concatenate((z.values.reshape(n, -1), m.values.reshape(n, -1)), axis=1)
     elif kind == "alldays":
-        m = load_moist_var(f"{P}era5_thetae_norm_weighted_daily.nc", CFG["var_name"])
+        m = load_moist_var(f"{P}{pfx}_norm_weighted_daily.nc", vname)
         z = xr.load_dataarray(f"{P}era5_Z500_norm_weighted_daily.nc")
         X = np.concatenate(
             (
@@ -111,7 +138,7 @@ def load_X(kind, inter="v1", hours=24):
         )
     else:
         raise ValueError(kind)
-    _X_CACHE[(kind, inter, hours)] = X
+    _X_CACHE[key] = X
     return X
 
 
@@ -155,6 +182,8 @@ DEFAULTS = dict(
     xdim=None,
     ydim=None,
     hours=24,
+    moist="thetae",
+    events="first",
 )
 
 
@@ -182,7 +211,7 @@ def train_one(c):
     t0 = time.time()
     c = full(c)
     kind = c["kind"]
-    X = load_X(kind, c["inter"], c["hours"])
+    X = load_X(kind, c["inter"], c["hours"], c["moist"], c["events"])
     p = PUBLISHED[kind]
     xdim = p["xdim"] if c["xdim"] is None else c["xdim"]
     ydim = p["ydim"] if c["ydim"] is None else c["ydim"]
@@ -431,6 +460,91 @@ def stage5_configs(n_seeds=30, windows=(48, 72)):
     return cfgs
 
 
+def stage6_configs(n_seeds=10):
+    """Phase 4 (D5) grid sweep, completing stage 3a: all-days 7x4 and 7x5, and
+    evSOM 3x2 and 3x3 for each window (24/48/72 h), with the final settings.
+    The 2x2 evSOMs and the smaller all-days grids come from stages 3a/3b/5."""
+    cfgs = []
+    for (xd, yd), seed in itertools.product([(7, 4), (7, 5)], range(n_seeds)):
+        cfgs.append(
+            {
+                **FINAL,
+                "kind": "alldays",
+                "length": 5,
+                "lr1": 0.3,
+                "lr2": 0.02,
+                "xdim": xd,
+                "ydim": yd,
+                "seed": seed,
+            }
+        )
+    for h, (xd, yd), seed in itertools.product(
+        (24, 48, 72), [(3, 2), (3, 3)], range(n_seeds)
+    ):
+        cfgs.append(
+            {
+                **FINAL,
+                "kind": "evsom",
+                "length": 5,
+                "lr1": 0.5,
+                "lr2": 0.02,
+                "hours": h,
+                "xdim": xd,
+                "ydim": yd,
+                "seed": seed,
+            }
+        )
+    # Longest first (72-h 3x3 evSOMs, then 7x5 all-days).
+    cfgs.sort(
+        key=lambda c: -(
+            c["xdim"] * c["ydim"] * (c["hours"] * 70 if c["kind"] == "evsom" else 2600)
+        )
+    )
+    return cfgs
+
+
+def stage7_configs(n_seeds=10):
+    """Phase 4 (D5), R1 m4: static and 48-h evSOMs retrained on the last /
+    mid-episode event hours, final settings. Baselines: stages 3b and 5."""
+    cfgs = []
+    for kind, ev, seed in itertools.product(
+        ["static", "evsom"], ["last", "mid"], range(n_seeds)
+    ):
+        c = {**FINAL, "kind": kind, "length": 5, "lr1": 0.5, "lr2": 0.02}
+        if kind == "evsom":
+            c["hours"] = 48
+        cfgs.append({**c, "events": ev, "seed": seed})
+    cfgs.sort(key=lambda c: c["kind"] == "static")
+    return cfgs
+
+
+def stage8_configs(n_seeds=10, moist=("IVT", "tcwv", "q850")):
+    """Phase 4 (D5), R1 m5: all three final SOMs (all-days 5x3, static 2x2,
+    48-h evSOM 2x2) retrained with theta_e replaced by IVT, TCWV or q850."""
+    cfgs = []
+    for mv, seed in itertools.product(moist, range(n_seeds)):
+        cfgs.append(
+            {
+                **FINAL,
+                "kind": "alldays",
+                "length": 5,
+                "lr1": 0.3,
+                "lr2": 0.02,
+                "xdim": 5,
+                "ydim": 3,
+                "moist": mv,
+                "seed": seed,
+            }
+        )
+        for kind in ("static", "evsom"):
+            c = {**FINAL, "kind": kind, "length": 5, "lr1": 0.5, "lr2": 0.02}
+            if kind == "evsom":
+                c["hours"] = 48
+            cfgs.append({**c, "moist": mv, "seed": seed})
+    cfgs.sort(key=lambda c: {"evsom": 0, "alldays": 1, "static": 2}[c["kind"]])
+    return cfgs
+
+
 def grid_edges(xdim, ydim):
     """Rook-neighbour edges of a rectangular grid (flat index i * ydim + j)."""
     e = []
@@ -587,7 +701,10 @@ def main():
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--summarize", action="store_true")
     ap.add_argument("--grid", default="5x4", help="stage 4: all-days grid, e.g. 6x4")
-    ap.add_argument("--seeds", type=int, default=30, help="stages 4-5: ensemble size")
+    ap.add_argument("--seeds", type=int, default=30, help="stages 4-8: ensemble size")
+    ap.add_argument(
+        "--moist", default=None, help="stage 8: comma-separated moisture variables"
+    )
     args = ap.parse_args()
 
     if args.summarize:
@@ -605,6 +722,13 @@ def main():
         cfgs = stage3_configs()
     elif args.stage == 5:
         cfgs = stage5_configs(n_seeds=args.seeds)
+    elif args.stage == 6:
+        cfgs = stage6_configs(n_seeds=args.seeds)
+    elif args.stage == 7:
+        cfgs = stage7_configs(n_seeds=args.seeds)
+    elif args.stage == 8:
+        moist = tuple(args.moist.split(",")) if args.moist else ("IVT", "tcwv", "q850")
+        cfgs = stage8_configs(n_seeds=args.seeds, moist=moist)
     else:
         grid = tuple(int(v) for v in args.grid.lower().split("x"))
         cfgs = stage4_configs(grid=grid, n_seeds=args.seeds)

@@ -582,12 +582,17 @@ def _draw_pathways(
         ax.tick_params(length=0)
         ax.set_title(f"evSOM {name(k, 2)} (n = {len(sel)})", fontsize=8)
     handles = [
-        Line2D([], [], color=c, lw=2, label=f"{lbl}, ≥{PATH_MIN_N} events")
+        Line2D([], [], color=c, lw=2, label=f"{lbl}, ≥{PATH_MIN_N} episodes")
         for c, lbl in zip(step_c, step_lbl, strict=True)
     ]
     handles += [
         Line2D(
-            [], [], color="0.55", alpha=0.5, lw=0.8, label="move by 1 event (no arrow)"
+            [],
+            [],
+            color="0.55",
+            alpha=0.5,
+            lw=0.8,
+            label="move by 1 episode (no arrow)",
         ),
         Patch(fc="none", ec="k", lw=1.1, label="node risk ≥ 2×"),
         Line2D(
@@ -598,7 +603,7 @@ def _draw_pathways(
             mfc="w",
             mec=PATH_END_C,
             ms=7,
-            label="events in node on d0",
+            label="episodes in node on d0",
         ),
     ]
     fig.legend(
@@ -609,7 +614,7 @@ def _draw_pathways(
         frameon=False,
     )
     cb = fig.colorbar(im, ax=axes, shrink=0.6, pad=0.01)
-    cb.set_label("all-days node FF risk / climatology")
+    cb.set_label("all-days node flash-flood risk / climatology")
     if suptitle:
         fig.suptitle(
             f"All-days {xd}×{yd} SOM node on UTC days {day(wl[0])}…d0 of the "

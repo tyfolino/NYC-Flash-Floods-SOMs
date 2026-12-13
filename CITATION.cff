@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite it as below."
+title: "Analysis Code for: Low-Level Moisture Is the Common Precursor of New York City Flash Floods"
+authors:
+  - family-names: Janoski
+    given-names: Tyler P.
+version: v2.0.0
+license: MIT
+repository-code: "https://github.com/tyfolino/NYC-Flash-Floods-SOMs"

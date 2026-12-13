@@ -6,7 +6,7 @@ Preprocesses ERA5 variables for the NYC flash flood SOM analysis.
 Usage (from the project root):
     NYCFF_INTERMEDIATE=v2 python -m preprocessing.som_preprocessing VARIABLE \
         [--climatology monthday|doy] [--no-plots] [--no-snapshots]
-Variables: Z500, mslp, tcwv, ivt, tp, theta_e
+Variables: Z500, mslp, tcwv, ivt, tp, theta_e, q850
 
 Writes to som_analysis.config.SOM_INTERMEDIATE_PATH (select with
 NYCFF_INTERMEDIATE); refuses to write into the published v1 directory.
@@ -169,6 +169,26 @@ CONFIGS = {
         "compute_anomalies": False,
         "compute_magnitude": None,
         "output_prefix": "era5_tp",
+        "plot_config": None,
+    },
+    # 850-hPa specific humidity (moisture-variable sensitivity, R1 m5); sliced
+    # to the SOM domain by preprocessing/slice_q850.py.
+    "q850": {
+        "file_path": "/mnt/drive2/ERA5/NC_files/q850_sliced/era5_q850_NWHem_*.nc",
+        "load_func": "mfdataset",
+        "load_kwargs": {
+            "combine": "by_coords",
+            "decode_times": True,
+            "chunks": {"valid_time": 8760},
+        },
+        "var_name": "q",
+        "squeeze_dims": ["pressure_level"],
+        "time_dim": "valid_time",
+        "lat_dim": "latitude",
+        "lon_dim": "longitude",
+        "compute_anomalies": True,
+        "compute_magnitude": None,
+        "output_prefix": "era5_q850",
         "plot_config": None,
     },
     "theta_e": {

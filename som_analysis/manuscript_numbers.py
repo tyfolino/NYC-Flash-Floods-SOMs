@@ -98,6 +98,19 @@ def events_section():
         cold_season_episodes_with_damage=int(
             (cold_rows.groupby("EPISODE_ID")["DAMAGE_PROPERTY_NUM"].sum() > 0).sum()
         ),
+        # Per-episode detail for the letter (R2 #9)
+        cold_season_detail=[
+            dict(
+                episode_id=int(eid),
+                begin_utc=str(pd.Timestamp(g["BEGIN_UTC"].min())),
+                n_events=len(g),
+                counties=sorted(g["CZ_NAME_STR"].astype(str).unique()),
+                damage_property_usd=_r(g["DAMAGE_PROPERTY_NUM"].sum(), 0),
+                deaths_direct=int(g["DEATHS_DIRECT"].sum()),
+                injuries_direct=int(g["INJURIES_DIRECT"].sum()),
+            )
+            for eid, g in cold_rows.groupby("EPISODE_ID", sort=False)
+        ],
     )
 
 
@@ -151,15 +164,164 @@ def two_by_two_section():
     m = ev.merge(st, on="timestamp", suffixes=("_ev", "_st"))
     lab_ev = [node_label(i, j) for i, j in zip(m.node_i_ev, m.node_j_ev, strict=True)]
     lab_st = [node_label(i, j) for i, j in zip(m.node_i_st, m.node_j_st, strict=True)]
+    ct = pd.crosstab(pd.Series(lab_st, name="static"), pd.Series(lab_ev, name="evsom"))
+    off = ct.stack()
+    off = off[[a != b for a, b in off.index]]
+    (top_st, top_ev), top_n = off.idxmax(), int(off.max())
     out["static_vs_evsom"] = dict(
         n_matched=len(m),
         agreement=_r(np.mean(np.array(lab_ev) == np.array(lab_st)), 3),
         ari=_r(adjusted_rand_score(lab_st, lab_ev), 3),
-        contingency=pd.crosstab(
-            pd.Series(lab_st, name="static"), pd.Series(lab_ev, name="evsom")
-        ).to_dict(),
+        contingency=ct.to_dict(),
+        largest_change=dict(static=top_st, evsom=top_ev, n=top_n),
     )
+    out["evsom_seed_ensemble"] = _evsom_ensemble(lab_ev, m)
     return out
+
+
+# Final evSOM training configuration (Table S1) in the robustness-run store.
+ENSEMBLE_RUNS = (
+    "/mnt/drive2/SOM_robustness/runs/evsom_len5_init-random_mode-random_s2-1.0_"
+    "lr1-0.5_lr2-0.02_inter-v2_hours-{h}_seed*.npz"
+)
+
+
+# Final all-days training configuration (Table S5) in the robustness-run store.
+ALLDAYS_ENSEMBLE_RUNS = (
+    "/mnt/drive2/SOM_robustness/runs/alldays_len5_init-random_mode-random_s2-1.0_"
+    "lr1-0.3_lr2-0.02_inter-v2_xdim-5_ydim-3_seed{s}.npz"
+)
+
+
+def ffday_section():
+    """Flash-flood-day rule (Text S2): the all-days FF day is the UTC date of
+    (onset - 12 h) ("preonset") rather than the UTC date of onset ("onset").
+    Numbers for the final SOM and the 30-member seed ensemble under both rules;
+    ensemble nodes are matched to the final SOM's nodes (Hungarian assignment on
+    the day-by-day contingency table)."""
+    from scipy.optimize import linear_sum_assignment
+
+    from .timeutils import ff_day
+
+    z = np.load(os.path.join(FIGS_DIR, ALLDAYS_CACHE), allow_pickle=True)
+    xdim, ydim = z["counts"].shape
+    nn = xdim * ydim
+    names = [node_label(i, j) for i in range(xdim) for j in range(ydim)]
+    final = z["bmus"][:, 0] * ydim + z["bmus"][:, 1]
+    dates = pd.DatetimeIndex(
+        xr.open_dataset(os.path.join(SOM_INTERMEDIATE_PATH, "era5_Z500_norm_daily.nc"))[
+            "valid_time"
+        ].values
+    ).normalize()
+    t = ff_event_hours_utc()
+    t = t[(t.year >= YEARS[0]) & (t.year <= YEARS[1]) & t.month.isin(WARM_MONTHS)]
+    d_pre, d_on = ff_day(t, "preonset"), ff_day(t, "onset")
+    ff = {r: dates.isin(d) for r, d in (("preonset", d_pre), ("onset", d_on))}
+    if not np.array_equal(ff["preonset"], z["is_ff"].astype(bool)):
+        raise ValueError("cache is_ff does not match the preonset rule")
+
+    def rr(lab, is_ff):
+        tot = np.bincount(lab, minlength=nn)
+        c = np.bincount(lab[is_ff], minlength=nn)
+        return c, np.where(tot > 0, c / np.maximum(tot, 1), np.nan) / is_ff.mean()
+
+    # Evening (00-04 UTC) onsets: share in the dry bottom row (C) of the final
+    # SOM on the UTC day of onset vs the preceding day.
+    eve = t[t.hour <= 4]
+    row = pd.Series([n[0] for n in names])
+    day_node = pd.Series(final, index=dates)
+
+    def share_c(days):
+        return float(row[day_node.reindex(days).values].eq("C").mean())
+
+    out = dict(
+        n_episodes=len(t),
+        n_moved_to_preceding_day=int((d_pre != d_on).sum()),
+        evening_00_04utc=dict(
+            n=len(eve),
+            share_row_c_onset_day=_r(share_c(eve.floor("D")), 3),
+            share_row_c_preceding_day=_r(
+                share_c(eve.floor("D") - pd.Timedelta(days=1)), 3
+            ),
+        ),
+        final_som={},
+    )
+    for rule, is_ff in ff.items():
+        c, r = rr(final, is_ff)
+        order = np.argsort(-np.nan_to_num(r))
+        out["final_som"][rule] = dict(
+            risk_ratio={names[k]: _r(r[k], 3) for k in range(nn)},
+            ff_days={names[k]: int(c[k]) for k in range(nn)},
+            top3=[names[k] for k in order[:3]],
+            nodes_without_ff=[names[k] for k in range(nn) if c[k] == 0],
+        )
+    ens = {r: dict(top=[], top_rr=[], n_empty=[], empty=[]) for r in ff}
+    for s in range(30):
+        lab = np.load(ALLDAYS_ENSEMBLE_RUNS.format(s=s))["labels"].astype(int)
+        cont = np.array(
+            [[np.sum((lab == a) & (final == b)) for b in range(nn)] for a in range(nn)]
+        )
+        ri, ci = linear_sum_assignment(-cont)
+        lab = pd.Series(lab).map(dict(zip(ri, ci, strict=True))).to_numpy()
+        for rule, is_ff in ff.items():
+            c, r = rr(lab, is_ff)
+            k = int(np.nanargmax(r))
+            ens[rule]["top"].append(names[k])
+            ens[rule]["top_rr"].append(float(r[k]))
+            ens[rule]["n_empty"].append(int((c == 0).sum()))
+            ens[rule]["empty"] += [names[k] for k in range(nn) if c[k] == 0]
+    out["seed_ensemble"] = {
+        rule: dict(
+            n_members=len(e["top"]),
+            top_node_counts=pd.Series(e["top"]).value_counts().to_dict(),
+            top_rr_median=_r(np.median(e["top_rr"]), 3),
+            top_rr_min=_r(min(e["top_rr"]), 3),
+            top_rr_max=_r(max(e["top_rr"]), 3),
+            members_with_empty_node=int(sum(n > 0 for n in e["n_empty"])),
+            max_empty_nodes_per_member=int(max(e["n_empty"])),
+            min_nodes_with_ff=int(nn - max(e["n_empty"])),
+            empty_node_counts=pd.Series(e["empty"], dtype=object)
+            .value_counts()
+            .to_dict(),
+        )
+        for rule, e in ens.items()
+    }
+    return out
+
+
+def _evsom_ensemble(lab_ev, merged):
+    """Share of events in the two dominant archetypes (final A1 + B2) across
+    the evSOM seed ensemble, after matching each member's nodes to the final
+    SOM (Hungarian assignment on the contingency table)."""
+    import glob
+
+    from scipy.optimize import linear_sum_assignment
+
+    files = sorted(glob.glob(ENSEMBLE_RUNS.format(h=EVSOM_HOURS)))
+    if not files:
+        raise FileNotFoundError(ENSEMBLE_RUNS.format(h=EVSOM_HOURS))
+    ref = np.asarray(lab_ev)
+    names = ["A1", "A2", "B1", "B2"]
+    shares, aris = [], []
+    for f in files:
+        lab = np.load(f)["labels"]
+        if len(lab) != len(ref):
+            raise ValueError(f"{f}: {len(lab)} events vs {len(ref)}")
+        u = np.unique(lab)
+        c = np.array([[np.sum((lab == a) & (ref == b)) for b in names] for a in u])
+        r, k = linear_sum_assignment(-c)
+        mapped = pd.Series(lab).map({u[i]: names[j] for i, j in zip(r, k, strict=True)})
+        shares.append(mapped.isin(["A1", "B2"]).mean())
+        aris.append(adjusted_rand_score(ref, lab))
+    shares = np.array(shares)
+    return dict(
+        n_members=len(files),
+        a1_plus_b2_share_median=_r(np.median(shares), 3),
+        a1_plus_b2_share_min=_r(shares.min(), 3),
+        a1_plus_b2_share_max=_r(shares.max(), 3),
+        ari_vs_final_median=_r(np.median(aris), 3),
+        note="members in the same event order as the final evSOM BMU file",
+    )
 
 
 def tc_section():
@@ -375,6 +537,7 @@ def main():
     sections = [
         ("events", events_section),
         ("alldays_som", alldays_section),
+        ("alldays_ff_day_rule", ffday_section),
         ("ff_soms_2x2", two_by_two_section),
         ("tc_association_evsom", tc_section),
         ("figS7_nyc_box", s7_section),

@@ -1,0 +1,10 @@
+{
+  "title": "Analysis Code for: Low-Level Moisture Is the Common Precursor of New York City Flash Floods",
+  "upload_type": "software",
+  "creators": [
+    {"name": "Janoski, Tyler P."}
+  ],
+  "description": "Analysis code for the revised manuscript \"Low-Level Moisture Is the Common Precursor of New York City Flash Floods\" (Janoski, Booth, Devineni, and Galarneau), resubmitted to Geophysical Research Letters. Self-organizing maps (all-days, static, and 48-h evolution SOMs) trained on ERA5 500-hPa geopotential height and 850-hPa equivalent potential temperature, flash-flood risk statistics, tropical-cyclone associations, SOM-independent moisture and forcing metrics, Stage IV and ASOS rainfall analyses, and all figure scripts. This version supersedes v1.0.0 (original submission).",
+  "license": "MIT",
+  "keywords": ["flash floods", "New York City", "self-organizing maps", "synoptic typology", "low-level moisture", "ERA5"]
+}

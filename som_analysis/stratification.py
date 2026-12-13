@@ -57,6 +57,8 @@ import xarray as xr  # noqa: E402
 from scipy.stats import mannwhitneyu, spearmanr  # noqa: E402
 
 from som_analysis.config import (  # noqa: E402
+    EVSOM_HOURS,
+    OUTPUT_ROOT,
     RESULTS_DIR,
     STAGEIV_NC,
     alldays_grid,
@@ -443,7 +445,10 @@ def _jsonable(o):
 
 def write_summary(df, res, dep, d4_check):
     L = []
-    L.append("# D2 stratification (preview on the published SOMs)\n")
+    L.append(
+        f"# D2 stratification (SOMs under {OUTPUT_ROOT}; evSOM window "
+        f"{EVSOM_HOURS} h)\n"
+    )
     L.append(
         f"Events: {len(df)} warm-season FF events; Stage IV coverage n = "
         f"{int(df['area_ge25_km2'].notna().sum())}; ASOS n = {int(df['asos_peak_mm'].notna().sum())}. "

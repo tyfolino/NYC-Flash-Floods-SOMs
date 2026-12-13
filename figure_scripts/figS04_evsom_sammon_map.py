@@ -123,7 +123,13 @@ def main():
     for hv in hit_vals:
         s = S_MIN + (S_MAX - S_MIN) * (hv / hits_flat.max())
         h = ax.scatter(
-            [], [], s=s, c="0.55", edgecolors="k", linewidths=0.4, label=f"{hv:d} FFEs"
+            [],
+            [],
+            s=s,
+            c="0.55",
+            edgecolors="k",
+            linewidths=0.4,
+            label=f"{hv:d} episodes",
         )
         legend_handles.append(h)
     # Below the map, outside the axes, so it never covers a node.

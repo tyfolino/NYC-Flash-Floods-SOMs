@@ -226,7 +226,7 @@ def main():
 
     ax_bar.set_xticks(x)
     ax_bar.set_xticklabels(node_labels_flat, fontsize=7.5)
-    ax_bar.set_ylabel(r"TC-associated FFEs (\%)", fontsize=8)
+    ax_bar.set_ylabel(r"TC-associated episodes (\%)", fontsize=8)
     ax_bar.set_ylim(0, max(tc_pct) + 12)
     ax_bar.tick_params(axis="y", labelsize=7.5)
     ax_bar.legend(fontsize=6.5, loc="upper left", framealpha=0.8)

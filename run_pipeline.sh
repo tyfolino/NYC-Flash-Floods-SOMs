@@ -156,6 +156,9 @@ if ((RUN_D3)); then
 fi
 if ((RUN_D4)); then
     run python -m som_analysis.extreme_day_comparison
+    run python -m som_analysis.rain_quantile_table        # Table S5
+    run python -m som_analysis.stratification             # D2 (R1 M3)
+    run python -m figure_scripts.figS10_stratification    # Fig. S10
 fi
 
 # ── 4. Figures ────────────────────────────────────────────────────────────────
@@ -163,11 +166,11 @@ if has_stage figures; then
     echo; echo "=== Figures ==="
     for f in fig01_som_node_weights fig02_evsom_key_hours fig03_evsom_composite_key_hours \
              figS01_ffe_distributions figS02_sammon_map figS03_alldays_raw_composites \
-             figS04_evsom_sammon_map figS05_alldays_pathways \
+             figS04_evsom_sammon_map figS06_alldays_pathways \
              figS09_evsom_tc_tracks_and_histogram; do
         run python -m "figure_scripts.${f}"
     done
-    for f in fig04_stageiv_pmm_composites figS06_ffe_som_node_weights_and_composites \
+    for f in fig04_stageiv_pmm_composites figS05_ffe_som_node_weights_and_composites \
              figS07_evsom_ivt_tcwv_composites figS08_precip_histograms; do
         run python -m "figure_scripts.${f}"
         run python -m "figure_scripts.${f}" --wide

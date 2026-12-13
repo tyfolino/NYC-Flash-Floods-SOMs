@@ -30,3 +30,18 @@ docs/
 # Exploratory figure drafts and run logs
 results/**/drafts/
 results/**/*.log
+
+# Editor settings
+.vscode/
+
+# Kept locally but not in the public repo / Zenodo archive
+*.tiff
+*_wide.*
+movies/
+*.pptx
+generate_pptx.py
+data/som_*.csv
+results/**/*.png
+results/**/*.pdf
+results/**/*summary.md
+results/phase2/pathways_caption.txt
